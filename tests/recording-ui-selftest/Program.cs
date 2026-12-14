@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using MicMini.Desktop;
 using MicMini.Desktop.Services;
 
@@ -19,7 +20,12 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Startup += async (_, _) =>
         {
-            var window = new MainWindow();
+            var directory = Path.Combine(Path.GetTempPath(), "MicMini-recording-ui-" + Guid.NewGuid().ToString("N"));
+            var window = new MainWindow(Path.Combine(directory, "settings.json"))
+            {
+                ShowActivated = false, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual, Left = -30000, Top = -30000
+            };
             AppController? controller = null;
             try
             {
@@ -69,16 +75,19 @@ internal static class Program
                 Check(actual!.Logs.Any(line => line.Contains("未确认发射端在线")) && !start.IsEnabled,
                     "rejected start explains the missing TX and refreshes the UI");
 
-                var directory = Path.Combine(Path.GetTempPath(), "MicMini-recording-ui-" + Guid.NewGuid().ToString("N"));
                 var path = audio.StartRecording(directory);
                 var pcm = Enumerable.Range(0, 9600).Select(i => (byte)(i % 251)).ToArray();
-                var buffer = Marshal.AllocHGlobal(pcm.Length);
-                try
+                void SendPcm(byte[] samples)
                 {
-                    Marshal.Copy(pcm, 0, buffer, pcm.Length);
-                    typeof(AudioCapture).GetMethod("ReceiveSamples", Hidden)!.Invoke(audio, [capture, buffer, pcm.Length]);
+                    var buffer = Marshal.AllocHGlobal(samples.Length);
+                    try
+                    {
+                        Marshal.Copy(samples, 0, buffer, samples.Length);
+                        typeof(AudioCapture).GetMethod("ReceiveSamples", Hidden)!.Invoke(audio, [capture, buffer, samples.Length]);
+                    }
+                    finally { Marshal.FreeHGlobal(buffer); }
                 }
-                finally { Marshal.FreeHGlobal(buffer); }
+                SendPcm(pcm);
                 Check(audio.IsRecording, "synthetic active recording models a transmitter disconnect");
                 typeof(AppController).GetField("busy", Hidden)!.SetValue(controller, true);
                 Render();
@@ -95,6 +104,31 @@ internal static class Program
                     "subsequent UI ticks do not repeat stop or save");
                 window.Render(state);
                 Check(!audio.IsRecording, "displaying reconnected state does not automatically start a new recording");
+
+                // Isolate window lifecycle from the missing-TX polling tested above.
+                ((DispatcherTimer)typeof(AppController).GetField("timer", Hidden)!.GetValue(controller)!).Stop();
+                using var tray = new TrayIconService(window);
+                window.Show();
+                window.CloseActionSelector.SelectedIndex = (int)CloseAction.Minimize;
+                App.ConfigureShutdown(window, controller, tray);
+                var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                window.Closed += (_, _) => closed.TrySetResult();
+                var backgroundPath = audio.StartRecording(Path.Combine(directory, "background"));
+                SendPcm(pcm);
+                window.Close();
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                Check(!window.IsVisible && audio.IsMonitoring && audio.IsRecording, "close-to-bar preserves capture and the active recording");
+                var afterMinimize = pcm.Reverse().ToArray();
+                SendPcm(afterMinimize);
+                tray.RequestExit();
+                await closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                var saved = File.ReadAllBytes(backgroundPath);
+                // Only the real capture thread would clear _running on its way out.
+                Check(!audio.IsRecording && (int)captureType.GetField("_stopRequested", Hidden)!.GetValue(capture)! == 1,
+                    "exit requests capture shutdown and stops recording");
+                Check(BitConverter.ToUInt32(saved, 4) == saved.Length - 8 &&
+                    BitConverter.ToUInt32(saved, 40) == pcm.Length * 2 && saved.AsSpan(44).SequenceEqual(pcm.Concat(afterMinimize).ToArray()),
+                    "tray exit finalizes WAV with all PCM received before and after minimizing");
                 Console.WriteLine($"PASS {checks} recording UI/controller checks; synthetic PCM only, no hardware access.");
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); exit = 1; }

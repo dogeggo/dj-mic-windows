@@ -14,6 +14,7 @@ public partial class MainWindow : Window
     public event Action? ExportDiagnosticsRequested;
     public event Action? OpenRecordingsRequested;
     public event Action? FirmwareRequested;
+    public event Action? FloatingBarRequested;
     public event Action<string, int>? SettingRequested;
 
     private sealed record SettingControls(Border Row, TextBlock Title, TextBlock Description,
@@ -25,15 +26,61 @@ public partial class MainWindow : Window
     private string deviceStructure = "\0";
     private string logsText = "";
     private bool rendering;
+    private readonly string preferencesPath;
+    internal WindowPreferences Preferences { get; private set; }
     private static readonly Brush AccentBrush = ColorBrush("#7AE2C5");
     private static readonly Brush MutedBrush = ColorBrush("#96A6B7");
     private static readonly Brush WarningBrush = ColorBrush("#EDC58B");
+    internal static readonly Brush RecordingBrush = ColorBrush("#F27D8C");
 
-    public MainWindow()
+    public MainWindow() : this(WindowPreferences.DefaultPath) { }
+
+    internal MainWindow(string preferencesPath)
     {
+        this.preferencesPath = preferencesPath;
+        Preferences = WindowPreferences.Load(preferencesPath);
         InitializeComponent();
+        DisplayPreferences();
         SelectPage(0);
         ShowNoDevices();
+    }
+
+    private void DisplayPreferences()
+    {
+        ShowFloatingBarCheck.IsChecked = Preferences.ShowFloatingBar;
+        CloseActionSelector.SelectedIndex = (int)Preferences.OnClose;
+    }
+
+    private void Preference_Changed(object sender, RoutedEventArgs e)
+    {
+        if (CloseActionSelector.SelectedIndex < 0) return;
+        SavePreferences(new((CloseAction)CloseActionSelector.SelectedIndex, ShowFloatingBarCheck.IsChecked == true));
+    }
+
+    private void SavePreferences(WindowPreferences updated)
+    {
+        if (updated == Preferences) return;
+        try
+        {
+            updated.Save(preferencesPath);
+            Preferences = updated;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "未能保存应用设置，仍沿用原设置。\n" + ex.Message,
+                "应用设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        DisplayPreferences();
+    }
+
+    internal CloseAction? ChooseCloseAction()
+    {
+        if (Preferences.OnClose != CloseAction.Ask) return Preferences.OnClose;
+        var dialog = new CloseDialog(this);
+        if (dialog.ShowDialog() != true) return null;
+        if (dialog.RememberChoice.IsChecked == true)
+            SavePreferences(Preferences with { OnClose = dialog.Choice });
+        return dialog.Choice;
     }
 
     public void Render(AppSnapshot state)
@@ -67,7 +114,7 @@ public partial class MainWindow : Window
                 : !state.TransmitterConnected ? "请连接发射端后录音"
                 : !state.AudioAvailable ? "等待可用的 USB 音频输入"
                 : state.Busy ? "正在与设备通信，请稍候…" : "已就绪，等待开始录音");
-            RecordingDot.Fill = state.IsRecording ? ColorBrush("#F27D8C") : MutedBrush;
+            RecordingDot.Fill = state.IsRecording ? RecordingBrush : MutedBrush;
             SetText(RecordingPathText, string.IsNullOrWhiteSpace(state.RecordingPath) ? "文件保存位置将在录音时显示。" : state.RecordingPath);
             RecordingPathText.ToolTip = state.RecordingPath;
             StartRecordingButton.Visibility = state.IsRecording ? Visibility.Collapsed : Visibility.Visible;
@@ -80,7 +127,7 @@ public partial class MainWindow : Window
             DisconnectButton.IsEnabled = !state.Busy;
             RefreshButton.IsEnabled = !state.Busy;
             FirmwareButton.IsEnabled = state.ParametersReady && !state.Busy && !state.IsRecording;
-            SetText(FooterText, state.Busy ? "正在与设备通信…" : state.IsRecording ? "录音进行中 · 关闭窗口会自动结束并保存" : "设备调参与 USB 音频分别管理 · 每次设置均核对回读");
+            SetText(FooterText, state.Busy ? "正在与设备通信…" : state.IsRecording ? "录音进行中 · 最小化后继续录音，退出程序会停止并保存" : "设备调参与 USB 音频分别管理 · 每次设置均核对回读");
 
             UpdateMeter(LeftMeter, LeftLevelText, state.PeakLeft, state.AudioAvailable);
             UpdateMeter(RightMeter, RightLevelText, state.PeakRight, state.AudioAvailable);
@@ -104,13 +151,13 @@ public partial class MainWindow : Window
         if (block.Text != text) block.Text = text;
     }
 
-    private static void UpdateMeter(ProgressBar meter, TextBlock label, double peak, bool available)
+    internal static void UpdateMeter(ProgressBar meter, TextBlock? label, double peak, bool available)
     {
         peak = double.IsFinite(peak) ? Math.Clamp(peak, 0, 1) : 0;
         var db = peak > 0 ? 20 * Math.Log10(peak) : double.NegativeInfinity;
         meter.Value = available ? Math.Clamp((db + 60) / 60 * 100, 0, 100) : 0;
-        meter.Foreground = db > -1 ? ColorBrush("#F27D8C") : db > -6 ? WarningBrush : AccentBrush;
-        SetText(label, !available ? "— dBFS" : db < -60 ? "−∞ dBFS" : $"{db:0.0} dBFS");
+        meter.Foreground = db > -1 ? RecordingBrush : db > -6 ? WarningBrush : AccentBrush;
+        if (label is not null) SetText(label, !available ? "— dBFS" : db < -60 ? "−∞ dBFS" : $"{db:0.0} dBFS");
     }
 
     private void UpdateDevices(IReadOnlyList<DeviceItem> devices)
@@ -294,14 +341,16 @@ public partial class MainWindow : Window
         OverviewPage.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
         SoundPage.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
         DiagnosticsPage.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
-        var buttons = new[] { OverviewNav, SoundNav, DiagnosticsNav };
+        PreferencesPage.Visibility = page == 3 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionPanel.Visibility = page == 3 ? Visibility.Collapsed : Visibility.Visible;
+        var buttons = new[] { OverviewNav, SoundNav, DiagnosticsNav, PreferencesNav };
         for (var i = 0; i < buttons.Length; i++)
         {
             buttons[i].Background = i == page ? ColorBrush("#263C36") : Brushes.Transparent;
             buttons[i].Foreground = i == page ? AccentBrush : MutedBrush;
         }
-        PageTitle.Text = page switch { 1 => "声音与控制", 2 => "设备与诊断", _ => "设备概览" };
-        PageSubtitle.Text = page switch { 1 => "让每一次收音，都符合你的习惯。", 2 => "查看真实设备状态，追踪每一次通信。", _ => "连接、电平与录音，尽在眼前。" };
+        PageTitle.Text = page switch { 1 => "声音与控制", 2 => "设备与诊断", 3 => "应用设置", _ => "设备概览" };
+        PageSubtitle.Text = page switch { 1 => "让每一次收音，都符合你的习惯。", 2 => "查看真实设备状态，追踪每一次通信。", 3 => "更改会自动保存到当前 Windows 用户。", _ => "连接、电平与录音，尽在眼前。" };
     }
 
     private void Setting_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -312,6 +361,8 @@ public partial class MainWindow : Window
     private void Overview_Click(object sender, RoutedEventArgs e) => SelectPage(0);
     private void Sound_Click(object sender, RoutedEventArgs e) => SelectPage(1);
     private void Diagnostics_Click(object sender, RoutedEventArgs e) => SelectPage(2);
+    private void Preferences_Click(object sender, RoutedEventArgs e) => SelectPage(3);
+    private void FloatingBar_Click(object sender, RoutedEventArgs e) => FloatingBarRequested?.Invoke();
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshRequested?.Invoke();
     private void Connect_Click(object sender, RoutedEventArgs e) => ConnectRequested?.Invoke();
     private void Disconnect_Click(object sender, RoutedEventArgs e) => DisconnectRequested?.Invoke();
