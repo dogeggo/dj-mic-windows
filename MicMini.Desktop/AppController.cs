@@ -205,13 +205,16 @@ public sealed partial class AppController : IAsyncDisposable
 
     private AppSnapshot Snapshot()
     {
-        var info = device.State; var session = bulk; var ready = session?.IsOpen == true && session.Receiver is not null;
+        var info = device.State; var session = bulk;
+        var receiver = session?.IsOpen == true ? session.Receiver : null;
+        var ready = receiver is not null;
         var ids = session?.Identities;
         var identity = ids?.GetValueOrDefault(0u);
         List<DeviceItem> devices = [];
-        if (ready)
+        if (receiver is not null)
         {
-            devices.Add(new(identity?.ProductName ?? "DJI 接收端", "RX", "参数在线", $"固件 {identity?.FirmwareVersion ?? info?.Firmware} · SN {identity?.SerialNumber ?? "未读取"} · 名称 {identity?.DeviceName ?? "未读取"}"));
+            devices.Add(new(identity?.ProductName ?? "DJI 接收端", "RX", "参数在线", $"固件 {identity?.FirmwareVersion ?? info?.Firmware} · SN {identity?.SerialNumber ?? "未读取"} · 名称 {identity?.DeviceName ?? "未读取"}",
+                new BatteryItem(receiver.BatteryLevelRaw, receiver.Charging)));
             foreach (var (selector, tx) in session!.Transmitters.OrderBy(x => x.Key))
             {
                 var txInfo = ids?.GetValueOrDefault(selector);

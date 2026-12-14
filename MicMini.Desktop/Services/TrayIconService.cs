@@ -13,7 +13,6 @@ public sealed class TrayIconService : IDisposable
     private readonly Forms.ToolStripItem floatingMenu;
     private FloatingStatusWindow? floating;
     private AppSnapshot? latest;
-    private string[] batteries = [];
     private WindowState restoreState = WindowState.Normal;
     private bool disposed;
     internal bool ExitRequested { get; private set; }
@@ -48,15 +47,15 @@ public sealed class TrayIconService : IDisposable
     {
         if (disposed) return;
         latest = snapshot;
-        batteries = snapshot.Devices.Where(device => device.Battery is not null).Select(device =>
-        {
-            var battery = device.Battery!;
-            var level = battery.LevelRaw is <= 7 ? $"电量等级 {battery.LevelRaw}" : "电量未读取";
-            return $"{device.Role}：{level}{(battery.Charging ? " · 充电中" : "")}";
-        }).ToArray();
-        if (floating?.IsVisible == true) floating.Render(snapshot, batteries);
+        if (floating?.IsVisible == true) floating.Render(snapshot);
         var lines = new List<string> { "Mic Mini Desktop" };
-        lines.AddRange(batteries.Length == 0 ? ["发射端未连接，电量不可用"] : batteries);
+        foreach (var device in snapshot.Devices)
+        {
+            if (device.Role == "RX" ? !snapshot.ParametersReady : !snapshot.TransmitterConnected) continue;
+            if (device.Battery is { } battery) lines.Add($"{device.Role}：{battery.Description}");
+        }
+        if (!snapshot.TransmitterConnected)
+            lines.Add(snapshot.ControlConnected && !snapshot.ParametersReady ? "发射端状态未确认" : "发射端未连接，电量不可用");
         if (snapshot.IsRecording) lines.Add("正在录音 · " + snapshot.RecordingTime);
         lines.Add("双击打开控制台");
         var text = string.Join('\n', lines);
@@ -107,7 +106,7 @@ public sealed class TrayIconService : IDisposable
                 floatingMenu.Text = (bool)e.NewValue ? "隐藏悬浮状态栏" : "显示悬浮状态栏";
             floating.Closed += (_, _) => floating = null;
         }
-        if (latest is not null) floating.Render(latest, batteries);
+        if (latest is not null) floating.Render(latest);
         floating.Show();
     }
 

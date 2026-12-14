@@ -1,7 +1,9 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -11,6 +13,16 @@ using Forms = System.Windows.Forms;
 
 internal static class Program
 {
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int GetWindowLongW(nint hwnd, int index);
+
+    private static bool IsToolWindow(Window window)
+    {
+        const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+        var styles = GetWindowLongW(new WindowInteropHelper(window).Handle, GWL_EXSTYLE);
+        return (styles & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)) == WS_EX_TOOLWINDOW;
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -38,7 +50,7 @@ internal static class Program
         var quit = menu.Cast<Forms.ToolStripItem>().Single(item => item.Text == "退出程序");
         static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         AppSnapshot State(params DeviceItem[] devices) => new("离线界面验证", "合成状态", true, "未初始化音频", false, false,
-            0, 0, "00:00:00", "", "", "", devices, [], [], ParametersReady: true, TransmitterConnected: devices.Any(d => d.Battery != null));
+            0, 0, "00:00:00", "", "", "", devices, [], [], ParametersReady: true, TransmitterConnected: devices.Any(d => d.Role != "RX" && d.Battery != null));
         var tx = new DeviceItem("测试发射端", "TX 1", "已连接", "合成状态", new(4, true));
         try
         {
@@ -54,30 +66,55 @@ internal static class Program
             Check(!window.IsVisible && icon.Visible, "minimize hides the window and preserves the tray icon");
             var bar = app.Windows.OfType<FloatingStatusWindow>().Single();
             Check(bar.IsVisible && bar.Topmost && !bar.ShowInTaskbar && !bar.ShowActivated, "floating bar stays on top without taking focus or a taskbar slot");
-            Check(bar.Battery.Text.Contains("等级 4 · 充电中"), "floating bar shows the latest cached charging state immediately");
-            var recording = snapshot with { AudioAvailable = true, PeakLeft = 0.1, PeakRight = 0.01,
+            Check(IsToolWindow(bar) && !IsToolWindow(window), "only the native floating window opts out of Alt+Tab");
+            ProgressBar[] Gauges(DependencyObject container)
+            {
+                bar.UpdateLayout();
+                return Children(container).OfType<ProgressBar>().ToArray();
+            }
+            Check(bar.Heading.TextWrapping == TextWrapping.NoWrap && bar.Connection.Parent == bar.Heading &&
+                bar.Heading.Inlines.FirstInline is System.Windows.Documents.Run { Text: "MIC MINI" } &&
+                bar.Connection.Text == "RX 在线", "brand and RX status share a single non-wrapping text line");
+            Check(Gauges(bar.TransmitterGauges).Single() is { Value: 4, Maximum: 7 } && bar.Battery.Text == "充电中",
+                "floating bar immediately shows the cached TX level and charging state");
+            var rx = snapshot.Devices[0] with { Battery = new(5, false) };
+            var recording = State(rx, tx) with { AudioAvailable = true, PeakLeft = 0.1, PeakRight = 0.01,
                 IsRecording = true, RecordingTime = "00:01:23" };
             service.Update(recording);
+            Check(bar.ReceiverGauge.IsVisible && Gauges(bar.ReceiverGauge).Single() is { Value: 5, Maximum: 7 } &&
+                icon.Text.Contains("RX：电量等级 5") && icon.Text.Contains("TX 1：电量等级 4"), "RX and TX show independent raw readings");
+            window.Render(recording);
+            Check(Children(cards).OfType<ProgressBar>().Select(b => b.Value).SequenceEqual([5d, 4d]),
+                "console also shows separate RX and TX batteries");
             Check(bar.RecordingState.Text == "录音中" && bar.Duration.Text == "00:01:23", "floating bar shows recording state and duration");
             Check(Math.Abs(bar.LeftMeter.Value - 200.0 / 3) < 0.01 && Math.Abs(bar.RightMeter.Value - 100.0 / 3) < 0.01,
                 "both meters follow the console dBFS scale");
             Preview(bar, "floating");
             service.Update(State(tx with { Battery = new(2, false) }));
             Check(icon.Text.Contains("电量等级 2") && !icon.Text.Contains("充电中"), "battery and charging still update while minimized");
-            Check(bar.Battery.Text.Contains("等级 2") && !bar.Battery.Text.Contains("充电中") &&
+            Check(!bar.ReceiverGauge.IsVisible && Gauges(bar.TransmitterGauges).Single().Value == 2 && !bar.Battery.Text.Contains("充电中") &&
                 bar.Duration.Text == "00:00:00" && bar.LeftMeter.Value == 0 && bar.RightMeter.Value == 0, "stopped recording and unavailable input clear stale values");
-            service.Update(State(tx, tx with { Role = "TX 2", Battery = new(null, false) }));
-            Check(bar.Battery.Text.Contains("2 台") && bar.Battery.ToolTip is string details &&
+            service.Update(State(rx with { Battery = new(7, true) }, tx, tx with { Role = "TX 2", Battery = new(null, false) }));
+            Check(Gauges(bar.TransmitterGauges).Length == 2 && bar.TransmitterRow.ToolTip is string details &&
                 details.Contains("TX 1：电量等级 4") && details.Contains("TX 2：电量未读取"), "multi-TX hover distinguishes known and unknown levels");
-            service.Update(State(tx) with { TransmitterConnected = false, ParametersReady = false });
-            Check(bar.Battery.Text.Contains("未确认") && bar.Battery.ToolTip == null, "cached device information does not claim live transmitter status");
+            Preview(bar, "floating-dual");
+            service.Update(State(rx with { Battery = new(0, false) }, tx with { Battery = new(255, false) }));
+            Check(Gauges(bar.ReceiverGauge).Single().Value == 0 && bar.ReceiverGauge.ToolTip is string zero && zero.Contains("等级 0") &&
+                bar.Battery.Text == "电量未读取" && Gauges(bar.TransmitterGauges).Single().Value == 0, "zero and invalid readings are distinguishable");
+            service.Update(State(rx));
+            Check(bar.ReceiverGauge.IsVisible && bar.TransmitterGauges.Items.Count == 0 && icon.Text.Contains("发射端未连接"),
+                "RX battery alone never counts as a transmitter");
+            service.Update(State(rx, tx) with { TransmitterConnected = false, ParametersReady = false });
+            Check(!bar.ReceiverGauge.IsVisible && bar.Battery.Text.Contains("未确认") && bar.TransmitterRow.ToolTip == null &&
+                !icon.Text.Contains("电量等级"), "cached device information does not claim live battery status");
             service.Update(State());
-            Check(bar.Battery.Text.Contains("未连接") && bar.Battery.ToolTip == null, "TX loss clears visible and hover battery text");
+            Check(bar.Battery.Text.Contains("未连接") && bar.TransmitterRow.ToolTip == null, "TX loss clears visible and hover battery text");
             Click(bar.HideButton);
             Check(!bar.IsVisible && !window.IsVisible && icon.Visible, "hide bar leaves the app in the tray");
             service.Update(recording);
             menu[1].PerformClick();
             Check(bar.IsVisible && bar.Duration.Text == "00:01:23" && menu[1].Text == "隐藏悬浮状态栏", "tray recovers the same live bar");
+            Check(IsToolWindow(bar), "restoring the bar from the tray preserves its Alt+Tab exclusion");
             Click(bar.RestoreButton);
             Check(!bar.IsVisible && window.IsVisible, "bar restore button opens console and hides the bar");
             Click(window.FloatingBarButton);

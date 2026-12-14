@@ -45,6 +45,9 @@ Check(all.Any(record => record.Selector == 0 && record.Identity?.ProductName == 
 Check(all.Any(record => record.Selector == 1 && record.Identity?.ProductName == "DJI Mic Mini"), "TX product name");
 var receivers = all.Where(record => record.Rx is not null).Select(record => record.Rx!).ToArray();
 Check(receivers.All(rx => rx.AutoShutdown && rx.Denoise && rx.ChannelRaw == 2 && rx.GainRaw == 0), "captured RX flags");
+Check(receivers.Any(rx => rx.BatteryLevelRaw == 0 && !rx.Charging), "saved USB receiver reports a raw zero battery level");
+Check(MicV3State.Decode(Payload(3, 0, [0, 0xb0, 0])).Single().Rx is { BatteryLevelRaw: 5, Charging: true },
+    "receiver battery level and charging flag decode independently");
 Check(receivers.All(rx => rx.AutomaticLimiter == true && rx.SafetyTrack == false && rx.UsbPlayback == true), "RX data28 flags");
 Check(receivers.Any(rx => rx.ConnectedTransmittersMask == 0) && receivers.Any(rx => rx.ConnectedTransmittersMask == 1), "actual connected-mask transition");
 var tx = all.First(record => record.Tx is not null).Tx!;
