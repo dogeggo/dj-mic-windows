@@ -192,23 +192,21 @@ public partial class MainWindow : Window
 
     private static FrameworkElement CreateBatteryIndicator(BatteryItem battery)
     {
-        // The protocol exposes a three-bit raw level, not a percentage or a confirmed full-charge threshold.
-        const int rawMaximum = 7;
         var known = battery.Level.HasValue;
-        var label = known ? $"等级 {battery.Level}" : "未读取";
-        if (battery.Charging) label += " · 充电中";
-        var hint = known ? "按设备原始等级 0–7 显示条形长度，不代表电量百分比；满电对应的等级尚未确认。" : "尚未读取到有效电量，灰色进度条不表示电量为零。";
+        var label = battery.Label;
+        var hint = $"{battery.Details}\n{BatteryItem.ScaleHint}";
+        var color = !known ? MutedBrush : battery.IsLow ? ColorBrush("#FF656D") : AccentBrush;
         var panel = new StackPanel { Margin = new Thickness(0, 15, 0, 0), ToolTip = hint };
         var heading = new Grid { Margin = new Thickness(0, 0, 0, 8) };
         heading.ColumnDefinitions.Add(new ColumnDefinition());
         heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         heading.Children.Add(new TextBlock { Text = "电量", FontSize = 11, Foreground = MutedBrush });
-        var value = new TextBlock { Text = label, FontSize = 11, Foreground = known ? AccentBrush : MutedBrush };
+        var value = new TextBlock { Text = label, FontSize = 11, Foreground = color };
         Grid.SetColumn(value, 1); heading.Children.Add(value); panel.Children.Add(heading);
         var bar = new ProgressBar
         {
-            Minimum = 0, Maximum = rawMaximum, Value = battery.Level ?? 0,
-            Height = 8, Foreground = known ? AccentBrush : MutedBrush, Opacity = known ? 1 : 0.45,
+            Minimum = 0, Maximum = 7, Value = battery.Level ?? 0,
+            Height = 8, Foreground = color, Opacity = known ? 1 : 0.45,
             IsIndeterminate = false, ToolTip = hint
         };
         System.Windows.Automation.AutomationProperties.SetName(bar, "电量：" + label);

@@ -213,8 +213,9 @@ public sealed partial class AppController : IAsyncDisposable
         List<DeviceItem> devices = [];
         if (receiver is not null)
         {
-            devices.Add(new(identity?.ProductName ?? "DJI 接收端", "RX", "参数在线", $"固件 {identity?.FirmwareVersion ?? info?.Firmware} · SN {identity?.SerialNumber ?? "未读取"} · 名称 {identity?.DeviceName ?? "未读取"}",
-                new BatteryItem(receiver.BatteryLevelRaw, receiver.Charging)));
+            devices.Add(DeviceItem.ForReceiver(identity?.ProductName,
+                $"固件 {identity?.FirmwareVersion ?? info?.Firmware} · SN {identity?.SerialNumber ?? "未读取"} · 名称 {identity?.DeviceName ?? "未读取"}",
+                receiver.BatteryLevelRaw, receiver.Charging));
             foreach (var (selector, tx) in session!.Transmitters.OrderBy(x => x.Key))
             {
                 var txInfo = ids?.GetValueOrDefault(selector);

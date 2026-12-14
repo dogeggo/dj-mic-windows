@@ -343,7 +343,7 @@ public sealed class MicBulkSession : IAsyncDisposable
                 if (!transmitters.TryGetValue(record.Selector, out var previousTx) || previousTx != tx)
                 {
                     changed = true;
-                    summary.Add($"TX selector={record.Selector} 状态更新：降噪={tx.Denoise}，低切={tx.LowCut}，静音={tx.Muted}，电量等级={tx.BatteryLevelRaw}");
+                    summary.Add($"TX selector={record.Selector} 状态更新：降噪={tx.Denoise}，低切={tx.LowCut}，静音={tx.Muted}，电量原始值={tx.BatteryLevelRaw}");
                 }
                 transmitters[record.Selector] = tx;
                 transmitterTimes[record.Selector] = now;
